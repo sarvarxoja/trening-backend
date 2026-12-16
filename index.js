@@ -10,6 +10,9 @@ const { initBot } = require('./src/telegram');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// Nginx/hosting orqasida ishlaganda limiter foydalanuvchining haqiqiy IP manzilini ko'rishi uchun
+app.set('trust proxy', 'loopback, linklocal, uniquelocal');
+
 // Security headers (crossOriginResourcePolicy o'chirildi — API cross-origin ishlashi uchun)
 app.use(helmet({ crossOriginResourcePolicy: false }));
 
@@ -31,7 +34,7 @@ const limiter = rateLimit({
   },
 });
 
-// app.use('/api/register', limiter);
+app.use('/api/register', limiter);
 
 // Routes
 app.use('/api', routes);

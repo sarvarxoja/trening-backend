@@ -1,19 +1,19 @@
 const fs = require('fs');
 const path = require('path');
 
-const FILE = path.join(__dirname, '..', 'data.json');
+// Trening arizalari. Eski tadbir ro'yxati data.json da o'zgarishsiz qoladi.
+const FILE = path.join(__dirname, '..', 'registrations.json');
 
 function load() {
   if (!fs.existsSync(FILE)) return [];
-  try {
-    return JSON.parse(fs.readFileSync(FILE, 'utf-8'));
-  } catch {
-    return [];
-  }
+  // Fayl buzilgan bo'lsa xato chiqadi: bo'sh ro'yxat bilan ustidan yozib yuborilmaydi
+  return JSON.parse(fs.readFileSync(FILE, 'utf-8'));
 }
 
 function save(data) {
-  fs.writeFileSync(FILE, JSON.stringify(data, null, 2), 'utf-8');
+  const temp = `${FILE}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(data, null, 2), 'utf-8');
+  fs.renameSync(temp, FILE);
 }
 
 function addRegistration(data) {
@@ -22,8 +22,10 @@ function addRegistration(data) {
     id: all.length + 1,
     full_name: data.full_name,
     phone: data.phone,
-    attend_forum: data.attend_forum,
-    attend_dinner: data.attend_forum ? data.attend_dinner : false,
+    days: data.days,
+    participants: data.participants,
+    price_per_person: data.price_per_person,
+    total_price: data.total_price,
     created_at: new Date().toISOString(),
   };
   all.push(entry);

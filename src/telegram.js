@@ -1,151 +1,175 @@
-const https = require('https');
 const TelegramBot = require('node-telegram-bot-api');
-const ExcelJS = require('exceljs');
 const { getAll } = require('./storage');
+const { buildExcelBuffer } = require('./excel');
+const { formatDate, formatDays, formatPhone, formatSum } = require('./format');
+
+const RETRY_DELAYS_MS = [0, 3_000, 15_000, 60_000];
 
 let bot = null;
+let migratedChatId = null;
 
-function isAdmin(userId) {
-  const ids = (process.env.TELEGRAM_ADMIN_IDS || '')
+// Bot faqat .env dagi TELEGRAM_CHAT_ID guruhiga yozadi
+function getChatId() {
+  if (migratedChatId) return migratedChatId;
+  const id = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  return /^-\d+$/.test(id) ? id : null;
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const escapeHtml = (text) =>
+  String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// .env.example dagi namuna ID lar haqiqiy admin hisoblanmaydi
+const SAMPLE_ADMIN_IDS = [111111111, 222222222, 333333333];
+
+function getAdminIds() {
+  return (process.env.TELEGRAM_ADMIN_IDS || '')
     .split(',')
-    .map((id) => parseInt(id.trim()))
-    .filter(Boolean);
-  return ids.length === 0 || ids.includes(userId);
+    .map((id) => Number(id.trim()))
+    .filter((id) => id && !SAMPLE_ADMIN_IDS.includes(id));
+}
+
+// TELEGRAM_ADMIN_IDS bo'sh bo'lsa, hech kim admin emas
+const isAdmin = (userId) => getAdminIds().includes(userId);
+
+// Buyruqni faqat admin, faqat .env dagi guruhda yoki botning shaxsiy chatida bera oladi.
+// Javob har doim guruhga boradi. Qolgan hollarda bot jim turadi.
+function onAdminCommand(name, handler) {
+  bot.onText(new RegExp(`^/${name}(@\\w+)?(\\s|$)`), async (msg) => {
+    const groupId = getChatId();
+    const allowedChat = msg.chat.type === 'private' || String(msg.chat.id) === String(groupId);
+    if (!groupId || !allowedChat || !isAdmin(msg.from?.id)) {
+      console.log(`[Telegram] /${name} rad etildi (user_id: ${msg.from?.id}, chat_id: ${msg.chat.id})`);
+      return;
+    }
+    try {
+      await handler(groupId);
+    } catch (err) {
+      console.error(`/${name} xato:`, err.message);
+    }
+  });
+}
+
+function buildSummary(all) {
+  const people = all.reduce((sum, entry) => sum + entry.participants, 0);
+  const total = all.reduce((sum, entry) => sum + entry.total_price, 0);
+  return [
+    `📋 Arizalar: <b>${all.length} ta</b>`,
+    `👥 Ishtirokchilar: <b>${people} kishi</b>`,
+    `💰 Jami summa: <b>${formatSum(total)}</b>`,
+  ].join('\n');
 }
 
 function registerHandlers() {
-  bot.on('message', (msg) => {
-    console.log(`[TG] chat_id: ${msg.chat.id} | user_id: ${msg.from.id} | text: ${msg.text}`);
-  });
+  onAdminCommand('count', (groupId) =>
+    bot.sendMessage(groupId, `📊 <b>TRENING: HISOBOT</b>\n\n${buildSummary(getAll())}`, { parse_mode: 'HTML' }),
+  );
 
-  bot.onText(/\/start/, (msg) => {
-    const name = [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' ');
-    console.log(`/start bosdi — User ID: ${msg.from.id} | Chat ID: ${msg.chat.id} | Ism: ${name}`);
-  });
-
-  bot.onText(/\/export/, async (msg) => {
-    const chatId = msg.chat.id;
-    if (!isAdmin(msg.from.id)) {
-      return bot.sendMessage(chatId, '⛔ Siz admin emassiz.');
-    }
+  onAdminCommand('export', async (groupId) => {
     const data = getAll();
     if (data.length === 0) {
-      return bot.sendMessage(chatId, 'ℹ️ Hozircha hech qanday ro\'yxatdan o\'tish yo\'q.');
+      await bot.sendMessage(groupId, 'ℹ️ Hozircha ariza yo\'q.');
+      return;
     }
-    try {
-      const buffer = await buildExcelBuffer(data);
-      await bot.sendDocument(chatId, buffer, {}, {
-        filename: `registrations_${Date.now()}.xlsx`,
+    const buffer = await buildExcelBuffer(data);
+    await bot.sendDocument(
+      groupId,
+      buffer,
+      { caption: `📊 <b>TRENING: ARIZALAR RO'YXATI</b>\n\n${buildSummary(data)}`, parse_mode: 'HTML' },
+      {
+        filename: `trening_arizalar_${new Date().toISOString().slice(0, 10)}.xlsx`,
         contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      });
-    } catch (err) {
-      console.error('Excel yuborishda xato:', err.message);
-      bot.sendMessage(chatId, '❌ Excel yaratishda xato yuz berdi.');
-    }
-  });
-
-  bot.onText(/\/count/, (msg) => {
-    if (!isAdmin(msg.from.id)) {
-      return bot.sendMessage(msg.chat.id, '⛔ Siz admin emassiz.');
-    }
-    const count = getAll().length;
-    bot.sendMessage(msg.chat.id, `📊 Jami ro'yxatdan o'tganlar: *${count} ta*`, { parse_mode: 'Markdown' });
+      },
+    );
   });
 
   bot.on('polling_error', (err) => {
     console.error('Telegram polling xato:', err.message);
   });
-
-  console.log('Telegram bot ishga tushdi (polling)');
 }
 
-function initBot() {
+async function initBot() {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) {
     console.warn('TELEGRAM_BOT_TOKEN yo\'q — bot ishlamaydi');
     return;
   }
-
-  // Webhook ni o'chirib, polling boshlash
-  https.get(`https://api.telegram.org/bot${token}/deleteWebhook`, (res) => {
-    let body = '';
-    res.on('data', (chunk) => { body += chunk; });
-    res.on('end', () => {
-      console.log('Webhook o\'chirildi:', body);
-      bot = new TelegramBot(token, { polling: true });
-      registerHandlers();
-    });
-  }).on('error', (err) => {
+  bot = new TelegramBot(token, { polling: false });
+  registerHandlers();
+  try {
+    await bot.deleteWebHook();
+  } catch (err) {
     console.error('deleteWebhook xato:', err.message);
-    // Xato bo'lsa ham polling ni boshlayverish
-    bot = new TelegramBot(token, { polling: true });
-    registerHandlers();
-  });
+  }
+  bot.startPolling();
+  console.log('Telegram bot ishga tushdi (polling)');
+  await checkSettings();
 }
 
-async function buildExcelBuffer(data) {
-  const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet('Ro\'yxat');
+// Ishga tushganda .env sozlamalari to'g'riligini terminalda ko'rsatadi
+async function checkSettings() {
+  if (!getChatId()) {
+    console.warn('❌ .env da TELEGRAM_CHAT_ID noto\'g\'ri: guruh ID si minus bilan boshlanadi');
+  } else {
+    try {
+      const chat = await bot.getChat(getChatId());
+      console.log(`✅ Arizalar yuboriladigan guruh: ${chat.title ?? chat.id}`);
+    } catch (err) {
+      console.error('❌ TELEGRAM_CHAT_ID bo\'yicha guruh topilmadi:', err.message);
+    }
+  }
 
-  sheet.columns = [
-    { header: '№', key: 'id', width: 6 },
-    { header: 'Ism familiya sharif', key: 'full_name', width: 30 },
-    { header: 'Telefon raqami', key: 'phone', width: 18 },
-    { header: 'Forumga qatnashish', key: 'attend_forum', width: 22 },
-    { header: 'Kechki ovqatga qatnashish', key: 'attend_dinner', width: 28 },
-    { header: 'Sana', key: 'created_at', width: 22 },
-  ];
-
-  sheet.getRow(1).eachCell((cell) => {
-    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F3864' } };
-    cell.alignment = { vertical: 'middle', horizontal: 'center' };
-  });
-
-  data.forEach((entry) => {
-    sheet.addRow({
-      id: entry.id,
-      full_name: entry.full_name,
-      phone: entry.phone,
-      attend_forum: entry.attend_forum ? 'Ha' : "Yo'q",
-      attend_dinner: entry.attend_forum
-        ? entry.attend_dinner ? 'Ha' : "Yo'q"
-        : '—',
-      created_at: new Date(entry.created_at).toLocaleString('uz-UZ'),
-    });
-  });
-
-  return workbook.xlsx.writeBuffer();
+  const admins = getAdminIds();
+  if (admins.length === 0) {
+    console.warn('❌ TELEGRAM_ADMIN_IDS sozlanmagan: /export va /count hech kimga ishlamaydi');
+  } else {
+    console.log(`✅ Adminlar: ${admins.join(', ')}`);
+  }
 }
 
+function buildMessage(entry) {
+  return [
+    `🔔 <b>YANGI ARIZA №${entry.id}</b>`,
+    '<i>Trening · 11–15 yanvar 2027</i>',
+    '',
+    `👤 <b>${escapeHtml(entry.full_name)}</b>`,
+    `📞 ${formatPhone(entry.phone)}`,
+    '',
+    `📅 Bron: <b>${formatDays(entry.days)}</b>`,
+    `👥 Ishtirokchilar: <b>${entry.participants} kishi</b>`,
+    `💵 Narxi: ${formatSum(entry.price_per_person)} × ${entry.participants}`,
+    '',
+    `💰 <b>JAMI: ${formatSum(entry.total_price)}</b>`,
+    '',
+    `🕐 ${formatDate(entry.created_at)}`,
+  ].join('\n');
+}
+
+// Guruhga xabar yuboradi, aloqa uzilsa bir necha marta qayta urinadi. Xato tashlamaydi:
+// ariza baribir registrations.json da saqlangan va /export da chiqadi.
 async function sendRegistrationNotification(entry) {
-  console.log('[Telegram] sendRegistrationNotification chaqirildi');
-  if (!bot) {
-    console.warn('[Telegram] bot hali null — xabar yuborilmadi');
+  if (!bot || !getChatId()) {
+    console.warn(`[Telegram] ariza №${entry.id} yuborilmadi: .env da token yoki TELEGRAM_CHAT_ID yo'q`);
     return;
   }
-  const chatId = process.env.TELEGRAM_CHAT_ID;
-  if (!chatId) {
-    console.warn('[Telegram] TELEGRAM_CHAT_ID yo\'q');
-    return;
+
+  const text = buildMessage(entry);
+  for (const delay of RETRY_DELAYS_MS) {
+    await wait(delay);
+    try {
+      await bot.sendMessage(getChatId(), text, { parse_mode: 'HTML' });
+      console.log(`[Telegram] ariza №${entry.id} guruhga yuborildi`);
+      return;
+    } catch (err) {
+      console.error(`[Telegram] ariza №${entry.id} yuborilmadi:`, err.message);
+      // Oddiy guruh superguruhga aylansa, uning ID si o'zgaradi
+      const newId = err.response?.body?.parameters?.migrate_to_chat_id;
+      if (newId) {
+        migratedChatId = newId;
+        console.warn(`[Telegram] Guruh ID si o'zgardi. .env da TELEGRAM_CHAT_ID=${newId} qilib qo'ying`);
+      }
+    }
   }
-  console.log(`[Telegram] ${chatId} ga yuborilmoqda...`);
-
-  const forumText = entry.attend_forum ? '✅ Ha' : '❌ Yo\'q';
-  const dinnerText = entry.attend_forum
-    ? entry.attend_dinner ? '✅ Ha' : '❌ Yo\'q'
-    : '—';
-
-  const message =
-    `📋 *Yangi ro'yxatdan o'tish* (#${entry.id})\n\n` +
-    `👤 *Ism:* ${entry.full_name}\n` +
-    `📞 *Telefon:* ${entry.phone}\n` +
-    `🏛 *Forumga qatnashish:* ${forumText}\n` +
-    `🍽 *Kechki ovqatga qatnashish:* ${dinnerText}\n` +
-    `🕐 *Vaqt:* ${new Date(entry.created_at).toLocaleString('uz-UZ')}`;
-
-  await bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
-  console.log('[Telegram] xabar muvaffaqiyatli yuborildi');
 }
 
 module.exports = { initBot, sendRegistrationNotification };
