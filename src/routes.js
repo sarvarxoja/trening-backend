@@ -1,6 +1,7 @@
 const express = require('express');
 const { addRegistration } = require('./storage');
 const { sendRegistrationNotification } = require('./telegram');
+const { isValidFormat } = require('./format');
 const { getPrice, isValidDays } = require('./prices');
 
 const router = express.Router();
@@ -8,9 +9,10 @@ const router = express.Router();
 const MAX_PARTICIPANTS = 100;
 
 // POST /api/register
-// body: { full_name, phone: "+998901234567", days: 1-5, participants: 1-100 }
+// body: { full_name, phone: "+998901234567", 
+//         format: "offline" | "online", days: 1-5, participants: 1-100 }
 router.post('/register', (req, res) => {
-  const { full_name, phone, days, participants } = req.body ?? {};
+  const { full_name, phone, format, days, participants } = req.body ?? {};
   const fail = (message) => res.status(400).json({ success: false, message });
 
   const name = typeof full_name === 'string' ? full_name.trim().replace(/\s+/g, ' ') : '';
@@ -18,6 +20,8 @@ router.post('/register', (req, res) => {
   if (typeof phone !== 'string' || !/^\+998\d{9}$/.test(phone)) {
     return fail('phone +998XXXXXXXXX ko\'rinishida bo\'lishi kerak');
   }
+  // Yangilanish paytida ochiq qolgan eski sahifalar format yubormaydi: ularning arizasi yo'qolmasin
+  if (format !== undefined && !isValidFormat(format)) return fail('format "offline" yoki "online" bo\'lishi kerak');
   if (!isValidDays(days)) return fail('days 1 dan 5 gacha butun son bo\'lishi kerak');
   if (!Number.isInteger(participants) || participants < 1 || participants > MAX_PARTICIPANTS) {
     return fail(`participants 1 dan ${MAX_PARTICIPANTS} gacha butun son bo'lishi kerak`);
@@ -29,6 +33,7 @@ router.post('/register', (req, res) => {
     entry = addRegistration({
       full_name: name,
       phone,
+      format: format ?? null,
       days,
       participants,
       price_per_person: price,

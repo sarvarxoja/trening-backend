@@ -22,6 +22,7 @@ function addRegistration(data) {
     id: all.length + 1,
     full_name: data.full_name,
     phone: data.phone,
+    format: data.format,
     days: data.days,
     participants: data.participants,
     price_per_person: data.price_per_person,

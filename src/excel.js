@@ -1,5 +1,5 @@
 const ExcelJS = require('exceljs');
-const { formatDate, formatDays, formatPhone } = require('./format');
+const { formatDate, formatDays, formatPhone, formatTraining } = require('./format');
 
 async function buildExcelBuffer(data) {
   const workbook = new ExcelJS.Workbook();
@@ -9,6 +9,7 @@ async function buildExcelBuffer(data) {
     { header: '№', key: 'id', width: 6 },
     { header: 'F.I.Sh.', key: 'full_name', width: 34 },
     { header: 'Telefon raqami', key: 'phone', width: 20 },
+    { header: 'O\'qish formati', key: 'format', width: 18 },
     { header: 'Kunlar', key: 'days', width: 20 },
     { header: 'Ishtirokchilar soni', key: 'participants', width: 20 },
     { header: 'Bir kishi uchun (so\'m)', key: 'price_per_person', width: 24, style: { numFmt: '#,##0' } },
@@ -26,6 +27,7 @@ async function buildExcelBuffer(data) {
     sheet.addRow({
       ...entry,
       phone: formatPhone(entry.phone),
+      format: formatTraining(entry.format),
       days: formatDays(entry.days),
       created_at: formatDate(entry.created_at),
     });

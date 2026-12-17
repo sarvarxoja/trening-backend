@@ -1,7 +1,7 @@
 const TelegramBot = require('node-telegram-bot-api');
 const { getAll } = require('./storage');
 const { buildExcelBuffer } = require('./excel');
-const { formatDate, formatDays, formatPhone, formatSum } = require('./format');
+const { formatDate, formatDays, formatPhone, formatSum, formatTraining } = require('./format');
 
 const RETRY_DELAYS_MS = [0, 3_000, 15_000, 60_000];
 
@@ -135,6 +135,7 @@ function buildMessage(entry) {
     `👤 <b>${escapeHtml(entry.full_name)}</b>`,
     `📞 ${formatPhone(entry.phone)}`,
     '',
+    `🎓 O'qish formati: <b>${formatTraining(entry.format)}</b>`,
     `📅 Bron: <b>${formatDays(entry.days)}</b>`,
     `👥 Ishtirokchilar: <b>${entry.participants} kishi</b>`,
     `💵 Narxi: ${formatSum(entry.price_per_person)} × ${entry.participants}`,
